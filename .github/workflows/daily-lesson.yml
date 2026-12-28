@@ -27,6 +27,17 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      - name: Stop if an earlier lesson never merged
+        run: |
+          # Without this, a stuck lesson makes the job rewrite the same topic every night.
+          stuck=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 200 \
+            --json number,headRefName \
+            --jq '[.[] | select(.headRefName | startswith("lesson/")) | "#\(.number)"] | join(" ")')
+          if [ -n "$stuck" ]; then
+            echo "::error::Lesson pull requests still open: $stuck. Merge or close them first."
+            exit 1
+          fi
+
       - name: Check out main
         uses: actions/checkout@v5
         with:
@@ -132,3 +143,20 @@ jobs:
           # Changes pushed with GITHUB_TOKEN don't trigger other workflows, so start
           # the required check ourselves. workflow_dispatch is the one exception GitHub allows.
           gh workflow run markdown-only.yml --ref "$BRANCH"
+
+      - name: Check that the lesson really merged
+        if: steps.date.outputs.skip != 'true'
+        env:
+          BRANCH: ${{ steps.date.outputs.branch }}
+        run: |
+          # A green run must mean the lesson is on main, not just that a PR was opened.
+          for _ in $(seq 1 20); do
+            state=$(gh pr view "$BRANCH" --json state --jq .state)
+            if [ "$state" = "MERGED" ]; then
+              echo "The lesson merged."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::The lesson pull request did not merge within 5 minutes (state: $state)."
+          exit 1
